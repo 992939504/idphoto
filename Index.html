@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>证件照裁剪</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, sans-serif; background: #f0f0f0; padding: 12px; max-width: 800px; margin: 0 auto; }
+h2 { font-size: 18px; margin: 12px 0 6px; color: #333; }
+input[type=file] { margin-bottom: 12px; font-size: 14px; }
+.wrap { position: relative; display: inline-block; line-height: 0; margin: 0 auto; touch-action: none; user-select: none; }
+canvas { display: block; max-width: 100%; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+#crop-box {
+  position: absolute;
+  border: 2px solid #4f46e5;
+  pointer-events: none;
+}
+#crop-box .handle {
+  position: absolute; width: 24px; height: 24px; background: #4f46e5;
+  border: 2px solid #fff; border-radius: 50%; pointer-events: auto;
+}
+.handle-nw { top: -12px; left: -12px; cursor: nw-resize; }
+.handle-ne { top: -12px; right: -12px; cursor: ne-resize; }
+.handle-sw { bottom: -12px; left: -12px; cursor: sw-resize; }
+.handle-se { bottom: -12px; right: -12px; cursor: se-resize; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+label { font-size: 13px; color: #555; }
+select, input[type=range] { padding: 4px 8px; border-radius: 6px; border: 1px solid #ccc; font-size: 14px; }
+input[type=number] { padding: 4px; border-radius: 6px; border: 1px solid #ccc; font-size: 14px; }
+button { padding: 8px 16px; border-radius: 6px; border: none; font-size: 14px; cursor: pointer; }
+.btn-go { background: #4f46e5; color: #fff; }
+.btn-go:active { background: #3730a3; }
+.btn-out { background: #e5e7eb; color: #333; }
+#info { font-size: 13px; color: #666; margin: 4px 0; text-align: center; }
+</style>
+</head>
+<body>
+
+<h2>📷 证件照裁剪</h2>
+
+<input type="file" id="upload" accept="image/*">
+
+<div class="row">
+  <label>尺寸预设：</label>
+  <select id="size-preset">
+    <option value="custom">自定义</option>
+    <option value="1inch">一寸 (295×413)</option>
+    <option value="2inch" selected>二寸 (413×579)</option>
+    <option value="small1">小一寸 (260×378)</option>
+    <option value="small2">小二寸 (413×531)</option>
+    <option value="big2">大二寸 (413×626)</option>
+  </select>
+  <label>宽:<input type="number" id="out-w" value="413" min="50" max="3000" style="width:65px">px</label>
+  <label>高:<input type="number" id="out-h" value="579" min="50" max="3000" style="width:65px">px</label>
+</div>
+
+<div class="row">
+  <label>目标大小：</label>
+  <input type="number" id="target-kb" value="0" min="0" max="10000" style="width:80px" placeholder="不限制">
+  <span style="font-size:13px;color:#888;">KB（0=不限制，用下方质量）</span>
+</div>
+
+<div class="row">
+  <label>压缩质量：<span id="q-val">85</span>%</label>
+  <input type="range" id="quality" min="10" max="100" value="85">
+</div>
+
+<p id="info">请上传照片，拖拽蓝框选择裁剪区域</p>
+
+<div class="wrap" id="wrap">
+  <canvas id="canvas"></canvas>
+  <div id="crop-box" style="display:none;">
+    <div class="handle handle-nw"></div>
+    <div class="handle handle-ne"></div>
+    <div class="handle handle-sw"></div>
+    <div class="handle handle-se"></div>
+  </div>
+</div>
+
+<div class="row" style="margin-top:10px;justify-content:center;">
+  <button class="btn-go" onclick="download()">⬇ 下载证件照</button>
+  <button class="btn-out" onclick="resetAll()">重置</button>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+const cropBox = document.getElementById('crop-box');
+let img = null, imgW = 0, imgH = 0;
+
+// crop 存的是 canvas 像素坐标
+const crop = { x: 0, y: 0, w: 0, h: 0 };
+let dragging = null; // null | 'move' | 'nw' | 'ne' | 'sw' | 'se'
+let dragStart = { x: 0, y: 0, cx: 0, cy: 0, cw: 0, ch: 0 };
+
+// canvas 像素 <-> CSS 显示坐标 的缩放比
+function displayScale() {
+  const rect = canvas.getBoundingClientRect();
+  return { sx: rect.width / canvas.width, sy: rect.height / canvas.height };
+}
+
+// 用 canvas 像素坐标更新 crop-box 的 CSS 位置
+function updateCropBox() {
+  const { sx, sy } = displayScale();
+  cropBox.style.display = 'block';
+  cropBox.style.left   = (crop.x * sx) + 'px';
+  cropBox.style.top    = (crop.y * sy) + 'px';
+  cropBox.style.width  = (crop.w * sx) + 'px';
+  cropBox.style.height = (crop.h * sy) + 'px';
+}
+
+// --- 上传 ---
+document.getElementById('upload').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    const image = new Image();
+    image.onload = () => {
+      img = image;
+      imgW = img.width;
+      imgH = img.height;
+      initCanvas();
+    };
+    image.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+function initCanvas() {
+  if (!img) return;
+  const maxW = Math.min(window.innerWidth - 24, 800);
+  const scale = Math.min(maxW / imgW, 1);
+  canvas.width  = Math.round(imgW * scale);
+  canvas.height = Math.round(imgH * scale);
+  redraw();
+  resetCrop();
+  document.getElementById('info').textContent = '拖拽蓝框选择裁剪区域';
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (img) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+}
+
+function getCropRatio() {
+  const ow = parseInt(document.getElementById('out-w').value) || 413;
+  const oh = parseInt(document.getElementById('out-h').value) || 579;
+  return ow / oh;
+}
+
+function resetCrop() {
+  const ratio = getCropRatio();
+  crop.w = Math.min(canvas.width, canvas.height * ratio);
+  crop.h = Math.min(canvas.height, canvas.width / ratio);
+  crop.x = Math.round((canvas.width  - crop.w) / 2);
+  crop.y = Math.round((canvas.height - crop.h) / 2);
+  updateCropBox();
+}
+
+// --- 拖拽：从 CSS 坐标转 canvas 像素坐标 ---
+function eventCanvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: (clientX - rect.left) * (canvas.width  / rect.width),
+    y: (clientY - rect.top)  * (canvas.height / rect.height)
+  };
+}
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// 监听在 wrap 上，兜底所有交互
+wrap.addEventListener('pointerdown', onDown);
+wrap.addEventListener('pointermove', onMove);
+wrap.addEventListener('pointerup',   onUp);
+wrap.addEventListener('pointerleave',onUp);
+wrap.addEventListener('pointercancel',onUp);
+
+function onDown(e) {
+  if (!img) return;
+  e.preventDefault();
+  const pos = eventCanvasPos(e);
+  const margin = 24; // handle 感应半径（CSS像素，粗略换算）
+
+  const corners = [
+    ['nw', crop.x,         crop.y],
+    ['ne', crop.x + crop.w, crop.y],
+    ['sw', crop.x,          crop.y + crop.h],
+    ['se', crop.x + crop.w, crop.y + crop.h],
+  ];
+
+  for (const [key, cx, cy] of corners) {
+    if (Math.abs(pos.x - cx) < margin && Math.abs(pos.y - cy) < margin) {
+      dragging = key;
+      dragStart = { x: pos.x, y: pos.y, cx: crop.x, cy: crop.y, cw: crop.w, ch: crop.h };
+      e.target.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+
+  if (pos.x >= crop.x && pos.x <= crop.x + crop.w &&
+      pos.y >= crop.y && pos.y <= crop.y + crop.h) {
+    dragging = 'move';
+    dragStart = { x: pos.x, y: pos.y, cx: crop.x, cy: crop.y, cw: crop.w, ch: crop.h };
+    e.target.setPointerCapture(e.pointerId);
+  }
+}
+
+function onMove(e) {
+  if (!dragging) return;
+  e.preventDefault();
+  const pos = eventCanvasPos(e);
+  const dx = pos.x - dragStart.x;
+  const dy = pos.y - dragStart.y;
+  const ratio = getCropRatio();
+
+  if (dragging === 'move') {
+    crop.x = clamp(dragStart.cx + dx, 0, canvas.width  - crop.w);
+    crop.y = clamp(dragStart.cy + dy, 0, canvas.height - crop.h);
+  } else {
+    let nw = { x: dragStart.cx, y: dragStart.cy };
+    let se = { x: dragStart.cx + dragStart.cw, y: dragStart.cy + dragStart.ch };
+    if (dragging.includes('n')) nw.y = clamp(dragStart.cy + dy, 0, se.y - 40);
+    if (dragging.includes('w')) nw.x = clamp(dragStart.cx + dx, 0, se.x - 40);
+    if (dragging.includes('s')) se.y = clamp(dragStart.cy + dragStart.ch + dy, nw.y + 40, canvas.height);
+    if (dragging.includes('e')) se.x = clamp(dragStart.cx + dragStart.cw + dx, nw.x + 40, canvas.width);
+
+    const w = se.x - nw.x, h = se.y - nw.y;
+    if (dragging === 'nw' || dragging === 'se') {
+      const newH = w / ratio;
+      if (newH <= canvas.height && newH >= 40) {
+        if (dragging === 'nw') nw.y = se.y - newH;
+        else se.y = nw.y + newH;
+      }
+    } else {
+      const newW = h * ratio;
+      if (newW <= canvas.width && newW >= 40) {
+        if (dragging === 'ne') se.x = nw.x + newW;
+        else nw.x = se.x - newW;
+      }
+    }
+    crop.x = nw.x; crop.y = nw.y;
+    crop.w = se.x - nw.x; crop.h = se.y - nw.y;
+  }
+  updateCropBox();
+}
+
+function onUp(e) {
+  if (dragging) { dragging = null; }
+}
+
+// --- 尺寸变化 ---
+document.getElementById('size-preset').onchange = function() {
+  const sizes = {
+    '1inch': [295, 413], '2inch': [413, 579],
+    'small1': [260, 378], 'small2': [413, 531], 'big2': [413, 626]
+  };
+  if (sizes[this.value]) {
+    document.getElementById('out-w').value = sizes[this.value][0];
+    document.getElementById('out-h').value = sizes[this.value][1];
+  }
+  if (img) resetCrop();
+};
+document.getElementById('out-w').onchange = () => { if (img) resetCrop(); };
+document.getElementById('out-h').onchange = () => { if (img) resetCrop(); };
+document.getElementById('quality').oninput = function() {
+  document.getElementById('q-val').textContent = this.value;
+};
+
+// --- 生成 blob ---
+function makeBlob(quality) {
+  const outW = parseInt(document.getElementById('out-w').value) || 413;
+  const outH = parseInt(document.getElementById('out-h').value) || 579;
+  const sx = Math.round(crop.x / canvas.width  * imgW);
+  const sy = Math.round(crop.y / canvas.height * imgH);
+  const sw = Math.round(crop.w / canvas.width  * imgW);
+  const sh = Math.round(crop.h / canvas.height * imgH);
+
+  const out = document.createElement('canvas');
+  out.width = outW; out.height = outH;
+  const octx = out.getContext('2d');
+  octx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  return new Promise(resolve => {
+    out.toBlob(blob => resolve(blob), 'image/jpeg', quality);
+  });
+}
+
+// --- 下载 ---
+async function download() {
+  if (!img) return alert('请先上传照片');
+  const targetKb = parseInt(document.getElementById('target-kb').value) || 0;
+  let quality = parseInt(document.getElementById('quality').value) / 100;
+
+  if (targetKb > 0) {
+    document.getElementById('info').textContent = '正在调整文件大小...';
+    let lo = 0.1, hi = 1.0, bestBlob = null, bestQ = quality;
+    for (let i = 0; i < 8; i++) {
+      const mid = (lo + hi) / 2;
+      const blob = await makeBlob(mid);
+      if ((blob.size / 1024) <= targetKb) { bestBlob = blob; bestQ = mid; lo = mid; }
+      else { hi = mid; }
+    }
+    if (!bestBlob) bestBlob = await makeBlob(lo);
+
+    const url = URL.createObjectURL(bestBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `证件照_${document.getElementById('out-w').value}x${document.getElementById('out-h').value}.jpg`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    const kb = Math.round(bestBlob.size / 1024);
+    document.getElementById('info').textContent =
+      `✅ 目标 ${targetKb}KB · 实际 ${kb}KB · 质量 ${Math.round(bestQ*100)}%`;
+    document.getElementById('q-val').textContent = Math.round(bestQ*100);
+    document.getElementById('quality').value = Math.round(bestQ*100);
+  } else {
+    const blob = await makeBlob(quality);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `证件照_${document.getElementById('out-w').value}x${document.getElementById('out-h').value}.jpg`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    const kb = Math.round(blob.size / 1024);
+    document.getElementById('info').textContent =
+      `✅ 已导出 · ${kb}KB · 质量 ${Math.round(quality*100)}%`;
+  }
+}
+
+function resetAll() {
+  img = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  canvas.width = 0; canvas.height = 0;
+  cropBox.style.display = 'none';
+  dragging = null;
+  document.getElementById('upload').value = '';
+  document.getElementById('info').textContent = '请上传照片，拖拽蓝框选择裁剪区域';
+}
+
+window.addEventListener('resize', () => {
+  if (img) { updateCropBox(); }
+});
+</script>
+</body>
+</html>
