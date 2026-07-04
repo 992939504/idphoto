@@ -8,13 +8,28 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { font-family: -apple-system, sans-serif; background: #f0f0f0; padding: 12px; max-width: 800px; margin: 0 auto; }
 h2 { font-size: 18px; margin: 12px 0 6px; color: #333; }
-input[type=file] { margin-bottom: 12px; font-size: 14px; }
-.wrap { position: relative; display: inline-block; line-height: 0; margin: 0 auto; touch-action: none; user-select: none; }
+.wrap { position: relative; margin: 0 auto; line-height: 0; touch-action: none; user-select: none; }
+
+/* 上传占位区 */
+.upload-placeholder {
+  width: 100%; max-width: 800px; aspect-ratio: 4/3;
+  border: 2px dashed #ccc; border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  cursor: pointer; background: #fafafa; transition: border-color .2s;
+}
+.upload-placeholder:hover { border-color: #4f46e5; }
+.upload-placeholder .icon { font-size: 48px; margin-bottom: 12px; }
+.upload-placeholder .text { font-size: 15px; color: #888; margin-bottom: 12px; }
+.upload-placeholder .btn { 
+  padding: 8px 20px; border-radius: 6px; border: none; font-size: 14px;
+  background: #4f46e5; color: #fff; cursor: pointer; pointer-events: auto;
+}
+.upload-placeholder input[type=file] { display: none; }
+
 canvas { display: block; max-width: 100%; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+
 #crop-box {
-  position: absolute;
-  border: 2px solid #4f46e5;
-  pointer-events: none;
+  position: absolute; border: 2px solid #4f46e5; pointer-events: none; display: none;
 }
 #crop-box .handle {
   position: absolute; width: 24px; height: 24px; background: #4f46e5;
@@ -24,6 +39,7 @@ canvas { display: block; max-width: 100%; border: 1px solid #ccc; border-radius:
 .handle-ne { top: -12px; right: -12px; cursor: ne-resize; }
 .handle-sw { bottom: -12px; left: -12px; cursor: sw-resize; }
 .handle-se { bottom: -12px; right: -12px; cursor: se-resize; }
+
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
 label { font-size: 13px; color: #555; }
 select, input[type=range] { padding: 4px 8px; border-radius: 6px; border: 1px solid #ccc; font-size: 14px; }
@@ -32,14 +48,32 @@ button { padding: 8px 16px; border-radius: 6px; border: none; font-size: 14px; c
 .btn-go { background: #4f46e5; color: #fff; }
 .btn-go:active { background: #3730a3; }
 .btn-out { background: #e5e7eb; color: #333; }
-#info { font-size: 13px; color: #666; margin: 4px 0; text-align: center; }
+#info { font-size: 13px; color: #666; margin: 6px 0; text-align: center; }
 </style>
 </head>
 <body>
 
 <h2>📷 证件照裁剪</h2>
 
-<input type="file" id="upload" accept="image/*">
+<div class="wrap" id="wrap">
+  <!-- 上传占位区 -->
+  <div class="upload-placeholder" id="placeholder" onclick="document.getElementById('file-input').click()">
+    <div class="icon">📷</div>
+    <div class="text">点击上传照片</div>
+    <button class="btn" onclick="event.stopPropagation();document.getElementById('file-input').click()">选择文件</button>
+    <input type="file" id="file-input" accept="image/*">
+  </div>
+
+  <canvas id="canvas" style="display:none;"></canvas>
+  <div id="crop-box">
+    <div class="handle handle-nw"></div>
+    <div class="handle handle-ne"></div>
+    <div class="handle handle-sw"></div>
+    <div class="handle handle-se"></div>
+  </div>
+</div>
+
+<p id="info"></p>
 
 <div class="row">
   <label>尺寸预设：</label>
@@ -66,19 +100,7 @@ button { padding: 8px 16px; border-radius: 6px; border: none; font-size: 14px; c
   <input type="range" id="quality" min="10" max="100" value="85">
 </div>
 
-<p id="info">请上传照片，拖拽蓝框选择裁剪区域</p>
-
-<div class="wrap" id="wrap">
-  <canvas id="canvas"></canvas>
-  <div id="crop-box" style="display:none;">
-    <div class="handle handle-nw"></div>
-    <div class="handle handle-ne"></div>
-    <div class="handle handle-sw"></div>
-    <div class="handle handle-se"></div>
-  </div>
-</div>
-
-<div class="row" style="margin-top:10px;justify-content:center;">
+<div class="row" style="justify-content:center;margin-top:10px;">
   <button class="btn-go" onclick="download()">⬇ 下载证件照</button>
   <button class="btn-out" onclick="resetAll()">重置</button>
 </div>
@@ -87,21 +109,20 @@ button { padding: 8px 16px; border-radius: 6px; border: none; font-size: 14px; c
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 const wrap = document.getElementById('wrap');
+const placeholder = document.getElementById('placeholder');
 const cropBox = document.getElementById('crop-box');
+const fileInput = document.getElementById('file-input');
 let img = null, imgW = 0, imgH = 0;
 
-// crop 存的是 canvas 像素坐标
 const crop = { x: 0, y: 0, w: 0, h: 0 };
-let dragging = null; // null | 'move' | 'nw' | 'ne' | 'sw' | 'se'
+let dragging = null;
 let dragStart = { x: 0, y: 0, cx: 0, cy: 0, cw: 0, ch: 0 };
 
-// canvas 像素 <-> CSS 显示坐标 的缩放比
 function displayScale() {
   const rect = canvas.getBoundingClientRect();
   return { sx: rect.width / canvas.width, sy: rect.height / canvas.height };
 }
 
-// 用 canvas 像素坐标更新 crop-box 的 CSS 位置
 function updateCropBox() {
   const { sx, sy } = displayScale();
   cropBox.style.display = 'block';
@@ -111,8 +132,8 @@ function updateCropBox() {
   cropBox.style.height = (crop.h * sy) + 'px';
 }
 
-// --- 上传 ---
-document.getElementById('upload').onchange = e => {
+// 上传
+fileInput.onchange = e => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
@@ -122,6 +143,8 @@ document.getElementById('upload').onchange = e => {
       img = image;
       imgW = img.width;
       imgH = img.height;
+      placeholder.style.display = 'none';
+      canvas.style.display = 'block';
       initCanvas();
     };
     image.src = ev.target.result;
@@ -160,7 +183,6 @@ function resetCrop() {
   updateCropBox();
 }
 
-// --- 拖拽：从 CSS 坐标转 canvas 像素坐标 ---
 function eventCanvasPos(e) {
   const rect = canvas.getBoundingClientRect();
   const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -173,7 +195,6 @@ function eventCanvasPos(e) {
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-// 监听在 wrap 上，兜底所有交互
 wrap.addEventListener('pointerdown', onDown);
 wrap.addEventListener('pointermove', onMove);
 wrap.addEventListener('pointerup',   onUp);
@@ -184,7 +205,7 @@ function onDown(e) {
   if (!img) return;
   e.preventDefault();
   const pos = eventCanvasPos(e);
-  const margin = 24; // handle 感应半径（CSS像素，粗略换算）
+  const margin = 24;
 
   const corners = [
     ['nw', crop.x,         crop.y],
@@ -249,11 +270,9 @@ function onMove(e) {
   updateCropBox();
 }
 
-function onUp(e) {
-  if (dragging) { dragging = null; }
-}
+function onUp() { dragging = null; }
 
-// --- 尺寸变化 ---
+// 尺寸预设
 document.getElementById('size-preset').onchange = function() {
   const sizes = {
     '1inch': [295, 413], '2inch': [413, 579],
@@ -271,7 +290,7 @@ document.getElementById('quality').oninput = function() {
   document.getElementById('q-val').textContent = this.value;
 };
 
-// --- 生成 blob ---
+// 生成 blob
 function makeBlob(quality) {
   const outW = parseInt(document.getElementById('out-w').value) || 413;
   const outH = parseInt(document.getElementById('out-h').value) || 579;
@@ -290,7 +309,7 @@ function makeBlob(quality) {
   });
 }
 
-// --- 下载 ---
+// 下载
 async function download() {
   if (!img) return alert('请先上传照片');
   const targetKb = parseInt(document.getElementById('target-kb').value) || 0;
@@ -329,8 +348,7 @@ async function download() {
     URL.revokeObjectURL(url);
 
     const kb = Math.round(blob.size / 1024);
-    document.getElementById('info').textContent =
-      `✅ 已导出 · ${kb}KB · 质量 ${Math.round(quality*100)}%`;
+    document.getElementById('info').textContent = `✅ 已导出 · ${kb}KB · 质量 ${Math.round(quality*100)}%`;
   }
 }
 
@@ -338,15 +356,15 @@ function resetAll() {
   img = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   canvas.width = 0; canvas.height = 0;
+  canvas.style.display = 'none';
+  placeholder.style.display = 'flex';
   cropBox.style.display = 'none';
   dragging = null;
-  document.getElementById('upload').value = '';
-  document.getElementById('info').textContent = '请上传照片，拖拽蓝框选择裁剪区域';
+  fileInput.value = '';
+  document.getElementById('info').textContent = '';
 }
 
-window.addEventListener('resize', () => {
-  if (img) { updateCropBox(); }
-});
+window.addEventListener('resize', () => { if (img) updateCropBox(); });
 </script>
 </body>
 </html>
